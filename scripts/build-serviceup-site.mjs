@@ -25,7 +25,6 @@ const mediaUrl = value => {
   return '';
 };
 const mediaAlt = value => typeof value === 'object' && value ? String(value.alt || value.alt_text || value.title || '').trim() : '';
-const linkValue = value => typeof value === 'object' && value ? String(value.url || value.href || value.path || '').trim() : String(value || '').trim();
 const cleanPath = value => {
   let raw = typeof value === 'object' && value ? (value.url || value.href || value.path || '') : value;
   if (!raw) return '';
@@ -116,17 +115,15 @@ const articleImages = {
 
 let collections = new Map();
 const entries = type => collections.get(type) || [];
-const isAnnasLegacyEntry = entry => {
+const isAnnasStory = entry => {
   const slug = String(entry?.slug || '').toLowerCase();
   const title = String(entry?.title || '').toLowerCase();
-  const canonical = linkValue(entry?.data?.canonical_url).toLowerCase();
-  return ['annas-legacy-the-story-behind-asas', 'remembering-anna-the-story-behind-asas'].includes(slug)
-    || canonical.includes('/story-behind-asas')
+  return ['remembering-anna-the-story-behind-asas','annas-legacy-the-story-behind-asas'].includes(slug)
     || (title.includes('anna') && title.includes('story behind asas'));
 };
-const annasLegacyEntry = () => entries('story').find(isAnnasLegacyEntry) || null;
-const annasLegacyRoute = () => {
-  const entry = annasLegacyEntry();
+const annasStoryEntry = () => entries('story').find(isAnnasStory);
+const annasStoryRoute = () => {
+  const entry = annasStoryEntry();
   return entry ? entryPath(entry, 'story') : '';
 };
 const entryPath = (entry, type) => {
@@ -203,7 +200,7 @@ function resolvedPanels(entry) {
   const source = Array.isArray(d.panels?.panels) ? d.panels.panels : [];
   const panels = structuredClone(source);
   const hero = panels.find(item => item.type === 'hero');
-  const isAnnasLegacy = isAnnasLegacyEntry(entry);
+  const isAnnasLegacy = isAnnasStory(entry);
   if (hero) {
     hero.data = {...(hero.data || {}), heading:entry.title};
     if (String(d.eyebrow || '').trim()) hero.data.eyebrow = d.eyebrow;
@@ -230,12 +227,10 @@ function resolvedPanels(entry) {
   if (hasRichBody(d.body)) {
     const firstEditorial = panels.findIndex(item => item.type === 'editorial_section');
     const original = firstEditorial >= 0 ? panels[firstEditorial] : null;
-    // Anna's complete long-form story is edited in the Story's editorial
-    // panel. Its top-level Body is a shorter introduction, so using that field
-    // here made the live page disagree with ServiceUp Preview.
-    const renderedBody = isAnnasLegacy && hasRichBody(original?.data?.body)
-      ? original.data.body
-      : d.body;
+    // The Story Body is the editor's canonical long-form content. The
+    // editorial panel still supplies its layout and sidebar, but must never
+    // replace the full story with its shorter introductory copy.
+    const renderedBody = d.body;
     const canonical = {
       id:original?.id || `${entry.slug}-body`,
       type:'editorial_section',
@@ -322,17 +317,15 @@ function resolvedNav() {
 }
 function addStoriesToNav(items) {
   const output = structuredClone(items);
-  const currentLegacyRoute = annasLegacyRoute();
-  const legacyPaths = new Set(['/justice-for-anna','/annas-legacy-the-story-behind-asas','/remembering-anna-the-story-behind-asas']);
-  if (currentLegacyRoute) legacyPaths.add(navKey(currentLegacyRoute));
-  const legacyIndex = output.findIndex(item => legacyPaths.has(navKey(item.url)) || /anna'?s legacy/i.test(String(item.label || '')));
+  const legacyIndex = output.findIndex(item => ['/justice-for-anna','/annas-legacy-the-story-behind-asas'].includes(navKey(item.url)));
+  const canonicalStoryUrl = annasStoryRoute();
   if (legacyIndex >= 0) {
     const legacy = output[legacyIndex];
-    const canonicalUrl = currentLegacyRoute || legacy.url;
     output[legacyIndex] = {
       ...legacy,
+      ...(canonicalStoryUrl ? {url:canonicalStoryUrl} : {}),
       children:[
-        {label:legacy.label || "Anna's Legacy",url:canonicalUrl,target:legacy.target || '_self'},
+        {label:legacy.label || "Anna's Legacy",url:canonicalStoryUrl || legacy.url,target:legacy.target || '_self'},
         {label:'All Stories',url:'/stories/',target:'_self'}
       ]
     };
@@ -348,7 +341,7 @@ function renderNavigation() {
     if (!item.children?.length) return anchor(item, item.cta ? 'nav-cta' : '');
     return `<div class="nav-drop"><button aria-expanded="false">${esc(item.label)} <span aria-hidden="true" class="nav-chevron"></span></button><div class="drop-menu">${item.children.map(child => anchor(child)).join('')}</div></div>`;
   }).join('');
-  const mobileItems = [{label:'Home',url:'/'}, ...items.flatMap(item => item.children?.length ? item.children : [item])];
+  const mobileItems = [{label:'Home',url:'/'}, ...items.flatMap(item => item.children?.length ? [item, ...item.children] : [item])];
   const mobile = mobileItems.map(item => anchor(item, 'mobile-menu-link')).join('');
   const desktopSearch = `<div class="nav-search" data-nav-search><button class="search-toggle" type="button" aria-label="Search ASAS" aria-expanded="false" data-search-toggle><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"></circle><path d="m16 16 4 4"></path></svg></button><form action="/search/" class="nav-search-form" role="search"><label class="sr-only" for="desktop-site-search">Search the ASAS website</label><input id="desktop-site-search" name="q" type="search" placeholder="Search the site…" autocomplete="off"><button type="submit">Search</button></form></div>`;
   const mobileSearch = `<form action="/search/" class="mobile-site-search" role="search"><label for="mobile-site-search">Search ASAS</label><div><input id="mobile-site-search" name="q" type="search" placeholder="What are you looking for?" autocomplete="off"><button type="submit" aria-label="Submit search">Search</button></div></form>`;
@@ -357,13 +350,7 @@ function renderNavigation() {
 const footer = `<footer class="site-footer"><div class="footer-grid"><div><div class="brand footer-brand"><span class="brand-mark">A</span><span><strong>ASAS</strong><small>Clarity in difficult family systems</small></span></div><p>Educational information about adult sibling alienation, vulnerable-parent safeguards, family systems and professional awareness.</p></div><div><h2>Explore</h2><a href="/">Home</a><a href="/start-here/">Start Here</a><a href="/resources/">Resources</a><a href="/articles/">Insights</a><a href="/stories/">Stories</a></div><div><h2>Connect</h2><a href="/contact/">Contact</a><a href="/share-your-story/">Share Your Story</a><a href="/updates/">Updates</a></div><div><h2>Important</h2><a href="/disclaimer/">Disclaimer</a><a href="/privacy/">Privacy</a><a href="/terms/">Terms</a></div></div><div class="footer-bottom"><span>© 2026 ASAS. Educational resource only.</span><span>Powered by ServiceUp.</span></div></footer>`;
 const analyticsTag = analyticsId ? `<script async src="https://www.googletagmanager.com/gtag/js?id=${encodeURIComponent(analyticsId)}"></script><script>window.dataLayer=window.dataLayer||[];function gtag(){dataLayer.push(arguments)}gtag('js',new Date());gtag('config','${analyticsId}');</script>` : '';
 function documentHtml(entry, type, body, route) {
-  const d = entry.data || {}, title = d.seo_title || `${entry.title} | ASAS`, description = d.seo_description || d.summary || '';
-  const configuredCanonical = linkValue(d.canonical_url);
-  const canonical = isAnnasLegacyEntry(entry)
-    ? `${siteUrl}${route}`
-    : configuredCanonical
-    ? (/^https?:/i.test(configuredCanonical) ? configuredCanonical : `${siteUrl}${cleanPath(configuredCanonical)}`)
-    : `${siteUrl}${route}`;
+  const d = entry.data || {}, title = d.seo_title || `${entry.title} | ASAS`, description = d.seo_description || d.summary || '', canonical = d.canonical_url || `${siteUrl}${route}`;
   const schema = { '@context':'https://schema.org', '@type': type === 'article' ? 'Article' : 'WebPage', headline:entry.title, name:entry.title, description, url:canonical, inLanguage:'en-US' };
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title><meta name="description" content="${attr(description)}"><link rel="canonical" href="${attr(canonical)}"><meta property="og:title" content="${attr(title)}"><meta property="og:description" content="${attr(description)}"><meta property="og:url" content="${attr(canonical)}"><meta property="og:type" content="${type === 'article' ? 'article' : 'website'}"><meta name="twitter:card" content="summary_large_image"><meta name="theme-color" content="#f2c94c"><link rel="stylesheet" href="/assets/css/site.css?v=${assetVersion}"><script type="application/ld+json">${JSON.stringify(schema).replace(/</g, '\\u003c')}</script>${analyticsTag}</head><body><a class="skip-link" href="#main-content">Skip to content</a>${renderNavigation()}<main id="main-content">${body}</main>${footer}<script defer src="/assets/js/site.js?v=${assetVersion}"></script>${type === 'assessment' ? `<script defer src="/assets/js/serviceup-static.js?v=${assetVersion}"></script>` : ''}</body></html>`;
 }
@@ -519,12 +506,13 @@ async function main() {
   }
   searchIndex.push({title:'Stories',url:'/stories/',type:'Collection',summary:'Browse every published ASAS story.',text:'stories personal narratives reflections Anna legacy haircut'});
   await fs.writeFile(path.join(out, 'search-index.json'), JSON.stringify(searchIndex));
-  const currentAnnasLegacyRoute = annasLegacyRoute();
-  if (currentAnnasLegacyRoute && generated.includes(currentAnnasLegacyRoute)) {
-    redirects.push(['/justice-for-anna/', currentAnnasLegacyRoute]);
-    redirects.push(['/annas-legacy-the-story-behind-asas/', currentAnnasLegacyRoute]);
+  const annasLegacyRoute = annasStoryRoute();
+  if (annasLegacyRoute) {
+    for (const legacyRoute of ['/justice-for-anna/','/annas-legacy-the-story-behind-asas/']) {
+      if (legacyRoute !== annasLegacyRoute) redirects.push([legacyRoute, annasLegacyRoute]);
+    }
     // Preserve the former button destination for visitors who may have saved it.
-    redirects.push(['/story-behind-asas/', `${currentAnnasLegacyRoute}#annas-story`]);
+    redirects.push(['/story-behind-asas/', `${annasLegacyRoute}#annas-story`]);
   }
   const notFound = {title:'Page not found',data:{seo_title:'Page not found | ASAS',seo_description:'The requested ASAS page could not be found.'}};
   await fs.writeFile(path.join(out, '404.html'), documentHtml(notFound, 'page', '<section class="error-page"><div class="container narrow"><p class="eyebrow">404</p><h1>Page not found</h1><p>The page you requested could not be found.</p><a class="btn yellow" href="/">Return home</a></div></section>', '/404'));
