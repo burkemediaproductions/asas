@@ -444,6 +444,35 @@ async function walkHtml(directory) {
   }
   return output;
 }
+const assessmentPages = new Map([
+  ['/assessment/', ['assessment.html', 'ASAS 40-Item Assessment']],
+  ['/assessment-access/', ['assessment-access.html', 'ASAS 40-Item Assessment & Interpretation']],
+  ['/ciem-16/', ['ciem-16.html', 'CIEM-16 Assessment']]
+]);
+const resourceReviews = new Map();
+const reviewKey = title => String(title || '').toLowerCase().replace(/&amp;/g, 'and').replace(/&/g, 'and').replace(/[^a-z0-9]/g, '');
+
+function legacyMain(html, file) {
+  const main = html.match(/<main\b[^>]*>([\s\S]*?)<\/main>/i)?.[1];
+  if (!main) throw new Error(`Missing main content in ${file}`);
+  return main.replace(/href="(\/[^"#]*?)\.html(#[^"]*)?"/g, (_, route, hash) => `href="${cleanPath(route)}${hash || ''}"`);
+}
+
+async function loadResourceReviews() {
+  const main = legacyMain(await fs.readFile(path.join(root, 'resources.html'), 'utf8'), 'resources.html');
+  const article = main.match(/<article\b[^>]*>([\s\S]*?)<\/article>/i)?.[1] || '';
+  for (const [, title, body] of article.matchAll(/<h3>\**\d+\.\s*(.*?)<\/h3>([\s\S]*?)(?=<h[23]>|$)/g)) {
+    resourceReviews.set(reviewKey(title), { title, body });
+  }
+  if (!resourceReviews.size) throw new Error('No original ASAS resource reviews found');
+}
+
+function recoveredReviews(used) {
+  const reviews = [...resourceReviews].filter(([key]) => !used.has(key));
+  if (!reviews.length) return '';
+  return `<section id="reference-reviews" class="section light-section"><div class="container prose"><h2>Books and research reference notes</h2>${reviews.map(([, review]) => `<details class="faq"><summary>${review.title}</summary><div>${review.body}</div></details>`).join('')}</div></section>`;
+}
+
 async function main() {
   await fs.rm(out, {recursive:true,force:true});
   await fs.mkdir(out, {recursive:true});
@@ -454,18 +483,59 @@ async function main() {
   await loadMenu();
   await copyDir(path.join(root, 'assets'), path.join(out, 'assets'));
   await backupLegacy();
+  await loadResourceReviews();
   const generated = [];
   const redirects = [];
+  const usedReviews = new Set();
+  for (const entry of entries('resource')) {
+    const key = reviewKey(entry.title);
+    if (resourceReviews.has(key) && entryPath(entry, 'resource').startsWith('/')) usedReviews.add(key);
+  }
   for (const type of ['page','article','story','assessment','case-study','resource','update']) {
     for (const entry of entries(type)) {
       const d = entry.data || {}, panels = resolvedPanels(entry);
       const route = entryPath(entry, type);
       if (/^(https?:|mailto:|tel:|#)/.test(route)) continue;
+      if (assessmentPages.has(route)) continue;
+      if (route === '/resources/') {
+        const isTools = item => (item.data?.cards || []).some(card => ['/assessment/','/ciem-16/'].includes(cleanPath(card.url)));
+        const tools = panels.filter(isTools);
+        const content = panels.filter(item => !isTools(item));
+        const body = content.map(panel).join('') + recoveredReviews(usedReviews) + tools.map(panel).join('');
+        await writeRoute(route, documentHtml(entry, type, body, route));
+        generated.push(route);
+        redirects.push(...entryRedirects(entry, type, route));
+        continue;
+      }
+      if (type === 'resource' && !panels.some(item => item.type !== 'hero' && item.data?.body && rich(item.data.body).replace(/<[^>]*>/g, '').trim())) {
+        const editorial = [d.body, d.review, d.description, d.summary].map(rich).find(html => html.replace(/<[^>]*>/g, '').trim());
+        const original = resourceReviews.get(reviewKey(entry.title));
+        const detail = editorial && (d.body || d.review || !original) ? editorial
+          : original?.body || '<p>A full review has not been added yet. <a href="/resources/">Browse Resources &amp; Tools</a>.</p>';
+        const hero = panels.find(item => item.type === 'hero');
+        const body = (hero ? panel(hero) : renderHero({heading:entry.title})) + `<section class="section light-section"><article class="container prose">${detail}</article></section>`;
+        await writeRoute(route, documentHtml(entry, type, body, route));
+        generated.push(route);
+        redirects.push(...entryRedirects(entry, type, route));
+        continue;
+      }
       const body = type === 'article' ? renderArticle(entry) : type === 'assessment' && d.questions?.length ? renderAssessment(entry) : (panels.map((item, index) => `${index ? divider(item.data?.theme) : ''}${panel(item)}`).join('') || `<section class="section light-section"><div class="container prose"><h1>${esc(entry.title)}</h1>${rich(d.body)}</div></section>`);
       await writeRoute(route, documentHtml(entry, type, body, route));
       generated.push(route);
       redirects.push(...entryRedirects(entry, type, route));
     }
+  }
+  for (const [route, [file, title]] of assessmentPages) {
+    const entry = ['assessment','page'].flatMap(entries).find(item => `/${item.slug}/` === route) || {title};
+    let body = legacyMain(await fs.readFile(path.join(root, file), 'utf8'), file);
+    if (route === '/assessment-access/') {
+      body = body.replace('<div aria-live="polite" class="assessment-results"', '<p><a class="text-link" href="#interpretation-key">Interpretation Key →</a></p><div aria-live="polite" class="assessment-results"');
+      body += '<section id="interpretation-key" class="section light-section"><article class="container prose"><h2>ASAS 40 Interpretation Key</h2><ul><li>0–20: Minimal Indicators</li><li>21–60: Mild Indicators</li><li>61–100: Moderate Indicators</li><li>101–140: Significant Indicators</li><li>141–160: Severe Indicators</li></ul><p>Calculate your score above to see your section totals and an explanation of your result. This assessment is for educational use.</p></article></section>';
+    }
+    const page = {...entry, data:{...entry.data, canonical_url:`${siteUrl}${route}`}};
+    await writeRoute(route, documentHtml(page, 'page', body, route).replace('</body>', '<script defer src="/assets/js/assessment.js"></script></body>'));
+    generated.push(route);
+    redirects.push([`/${file}`, route]);
   }
   const storiesEntry = {
     title:'Stories',
