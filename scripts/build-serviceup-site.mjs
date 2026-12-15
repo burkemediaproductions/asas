@@ -164,7 +164,9 @@ function collectionMarkup(type, layout, label = '') {
   return `<div class="article-grid">${list.map(entry => {
     const d = entry.data || {};
     const image = mediaUrl(d.featured_image || d.featured_image_url || d.image || d.hero_image) || mediaUrl((d.panels?.panels || []).find(item => item.type === 'hero')?.data?.background_image) || (articleImages[entry.slug] ? `/assets/img/${articleImages[entry.slug]}` : '');
-    return `<article class="article-card reveal in-view">${image ? `<img loading="lazy" src="${attr(image)}" alt="${attr(d.featured_image_alt || entry.title)}">` : ''}<div>${type === 'article' ? `<p class="eyebrow">${esc(d.eyebrow || 'Insight')}</p>` : ''}<h2>${esc(entry.title)}</h2>${typeof summary(entry) === 'object' ? rich(summary(entry)) : `<p>${esc(summary(entry))}</p>`}<a class="text-link" href="${attr(entryPath(entry, type))}">${esc(label || (type === 'article' ? 'Read article →' : 'Read more →'))}</a></div></article>`;
+    const route = entryPath(entry, type);
+    const showLink = type !== 'resource' || !route.startsWith('/') || !!resourceReview(entry);
+    return `<article class="article-card reveal in-view">${image ? `<img loading="lazy" src="${attr(image)}" alt="${attr(d.featured_image_alt || entry.title)}">` : ''}<div>${type === 'article' ? `<p class="eyebrow">${esc(d.eyebrow || 'Insight')}</p>` : ''}<h2>${esc(entry.title)}</h2>${type === 'resource' ? rich(resourceSummary(entry)) : typeof summary(entry) === 'object' ? rich(summary(entry)) : `<p>${esc(summary(entry))}</p>`}${showLink ? `<a class="text-link" href="${attr(entryPath(entry, type))}">${esc(label || (type === 'article' ? 'Read article →' : 'Read more →'))}</a>` : ''}</div></article>`;
   }).join('')}</div>`;
 }
 function panel(item) {
@@ -450,6 +452,21 @@ const assessmentPages = new Map([
   ['/ciem-16/', ['ciem-16.html', 'CIEM-16 Assessment']]
 ]);
 const resourceReviews = new Map();
+const resourceSummary = entry => entry.data?.summary || entry.data?.description || '';
+const reviewText = html => html.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
+function resourceReview(entry) {
+  const d = entry.data || {};
+  const summaries = [d.summary, d.description].map(value => reviewText(rich(value)));
+  const panels = (d.panels?.panels || []).filter(item => item.type === 'editorial_section');
+  const candidates = [d.body, d.review, ...panels.map(item => item.data?.body)];
+  for (const value of candidates) {
+    const html = rich(value);
+    const content = reviewText(html);
+    if (content && !summaries.includes(content)) return html;
+  }
+  const recovered = resourceReviews.get(reviewKey(entry.title))?.body || '';
+  return summaries.includes(reviewText(recovered)) ? '' : recovered;
+}
 const reviewKey = title => String(title || '').toLowerCase().replace(/&amp;/g, 'and').replace(/&/g, 'and').replace(/[^a-z0-9]/g, '');
 
 function legacyMain(html, file) {
@@ -507,11 +524,8 @@ async function main() {
         redirects.push(...entryRedirects(entry, type, route));
         continue;
       }
-      if (type === 'resource' && !panels.some(item => item.type !== 'hero' && item.data?.body && rich(item.data.body).replace(/<[^>]*>/g, '').trim())) {
-        const editorial = [d.body, d.review, d.description, d.summary].map(rich).find(html => html.replace(/<[^>]*>/g, '').trim());
-        const original = resourceReviews.get(reviewKey(entry.title));
-        const detail = editorial && (d.body || d.review || !original) ? editorial
-          : original?.body || '<p>A full review has not been added yet. <a href="/resources/">Browse Resources &amp; Tools</a>.</p>';
+      if (type === 'resource') {
+        const detail = resourceReview(entry) || '<p>A full review has not been added yet. <a href="/resources/">Browse Resources &amp; Tools</a>.</p>';
         const hero = panels.find(item => item.type === 'hero');
         const body = (hero ? panel(hero) : renderHero({heading:entry.title})) + `<section class="section light-section"><article class="container prose">${detail}</article></section>`;
         await writeRoute(route, documentHtml(entry, type, body, route));
