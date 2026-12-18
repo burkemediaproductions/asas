@@ -383,14 +383,14 @@ async function loadMenu() {
 async function loadContent() {
   if (exportFile) {
     exportManifest = JSON.parse(await fs.readFile(path.resolve(exportFile), 'utf8'));
-    for (const type of types) collections.set(type, (exportManifest.entries || []).filter(entry => entry.content_type_slug === type && entry.status === 'published'));
+    for (const type of types) collections.set(type, publishedEntries((exportManifest.entries || []).filter(entry => entry.content_type_slug === type), type));
     return;
   }
   await Promise.all(types.map(async type => {
     const response = await fetch(`${api}/api/content/${encodeURIComponent(type)}`, {headers:{Accept:'application/json',Origin:siteUrl}});
     if (!response.ok) throw new Error(`ServiceUp ${type} request failed: ${response.status}`);
     const value = await response.json();
-    collections.set(type, (Array.isArray(value) ? value : value.data || value.entries || []).filter(entry => entry.status === 'published'));
+    collections.set(type, publishedEntries(Array.isArray(value) ? value : value.data || value.entries || [], type));
   }));
 }
 async function copyDir(source, destination, filter = () => true) {
@@ -401,14 +401,28 @@ async function copyDir(source, destination, filter = () => true) {
     if (item.isDirectory()) await copyDir(from, to, filter); else await fs.copyFile(from, to);
   }
 }
+const safeLocalRoute = route => /^\/(?:[a-z0-9_-]+(?:\.[a-z0-9_-]+)*(?:\/[a-z0-9_-]+(?:\.[a-z0-9_-]+)*)*\/?)?$/i.test(route);
+
+function publishedEntries(records, type) {
+  return records.filter(entry => {
+    if (entry.status !== 'published') return false;
+    if (typeof entry.slug === 'string' && /^[a-z0-9_-]+$/i.test(entry.slug)) {
+      const route = entryPath(entry, type);
+      if (safeLocalRoute(route) || (type === 'resource' && /^(?:https?:\/\/|mailto:|tel:|#)\S+$/i.test(route))) return true;
+    }
+    console.warn(`Skipping malformed ServiceUp route: ${JSON.stringify({type, id:entry.id})}`);
+    return false;
+  });
+}
 async function writeRoute(route, html) {
+  if (!safeLocalRoute(route)) throw new Error('Refusing to write an invalid site route');
   const directory = route === '/' ? out : path.join(out, route.replace(/^\//, '').replace(/\/$/, ''));
   await fs.mkdir(directory, {recursive:true});
   await fs.writeFile(path.join(directory, 'index.html'), html);
 }
 const redirectPath = value => {
   const pathValue = cleanPath(value);
-  return pathValue && pathValue.startsWith('/') ? pathValue : '';
+  return safeLocalRoute(pathValue) ? pathValue : '';
 };
 function entryRedirects(entry, type, canonicalRoute) {
   const redirects = [];
